@@ -1,5 +1,4 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import { SessionInfo, MessageInfo, Part } from '../common/model/Types';
 import { Logger } from '../common/utils/Logger';
@@ -191,26 +190,13 @@ export class CacheStore {
   }
 
   // 读取缓存；返回 null 表示无缓存或解析失败
-  static load(entityName: string, ctx: common.Context, src: string): CacheData | null {
+  static async load(entityName: string, ctx: common.Context, src: string): Promise<CacheData | null> {
     try {
       const path = CacheStore.filePath(ctx);
-      if (!fs.accessSync(path)) {
+      if (!(await fs.access(path))) {
         return null;
       }
-      const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
-      let text = '';
-      try {
-        const stat = fs.statSync(path);
-        const buf = new ArrayBuffer(stat.size);
-        const n = fs.readSync(file.fd, buf);
-        if (n > 0) {
-          // 用 TextDecoder 按 UTF-8 解码，避免逐字节 fromCharCode 把中文变成乱码
-          const dec = new util.TextDecoder('utf-8');
-          text = dec.decodeToString(new Uint8Array(buf, 0, n));
-        }
-      } finally {
-        fs.closeSync(file.fd);
-      }
+      const text: string = await fs.readText(path);
       if (text.length === 0) {
         return null;
       }

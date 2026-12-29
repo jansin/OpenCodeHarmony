@@ -184,6 +184,8 @@ export struct ChatView {
   @State showCmd: boolean = false;
   @State showAttach: boolean = false;
   @State attachments: AttachmentInput[] = [];
+  @State loadingImages: boolean = false;
+  private imageRequest: number = 0;
   @State attachError: string = '';
   @State searchMode: boolean = false;
   @State searchQuery: string = '';
@@ -385,6 +387,8 @@ export struct ChatView {
   }
 
   aboutToDisappear(): void {
+    this.imageRequest += 1;
+    this.loadingImages = false;
     appStore.off('messages', this.onMessages);
     appStore.off('status', this.onStatus);
     appStore.off('approvals', this.onApprovals);
@@ -395,6 +399,8 @@ export struct ChatView {
   }
 
   private onSessionIdChange(): void {
+    this.imageRequest += 1;
+    this.loadingImages = false;
     if (this.sessionID.length === 0) {
       return;
     }
@@ -462,52 +468,71 @@ export struct ChatView {
     return key;
   }
 
-  private pickImages(): void {
+  private async pickImages(): Promise<void> {
+    const request: number = ++this.imageRequest;
     const p = new photoAccessHelper.PhotoViewPicker();
     const opt = new photoAccessHelper.PhotoSelectOptions();
     opt.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
     opt.maxSelectNumber = 4;
-    p.select(opt).then((res: photoAccessHelper.PhotoSelectResult) => {
-      this.showAttach = false;
-      const uris = res.photoUris;
-      const tasks: Promise<void>[] = [];
-      for (let i = 0; i < uris.length; i++) {
-        tasks.push(this.addImageAttachment(uris[i]));
+    try {
+      const res: photoAccessHelper.PhotoSelectResult = await p.select(opt);
+      if (request !== this.imageRequest) {
+        return;
       }
-      Promise.all(tasks).then(() => {
-      }).catch(() => {
-      });
-    }).catch((e: Error) => {
-      this.attachError = '\u9009\u62E9\u56FE\u7247\u5931\u8D25';
-      console.warn(TAG + ' photo picker ' + e.message);
-    });
+      this.showAttach = false;
+      this.loadingImages = true;
+      // 按选择顺序逐张编码，避免同时保留多张原图。
+      const images: AttachmentInput[] = [];
+      let error: string = '';
+      for (let i = 0; i < res.photoUris.length; i++) {
+        try {
+          images.push(await this.readImageAttachment(res.photoUris[i]));
+          error = '';
+        } catch (e) {
+          error = e instanceof Error ? e.message : '读取图片失败';
+          console.warn(TAG + ' read image ' + error);
+        }
+        if (request !== this.imageRequest) {
+          return;
+        }
+      }
+      if (res.photoUris.length > 0) {
+        this.attachments = this.attachments.concat(images);
+        this.attachError = error;
+      }
+    } catch (e) {
+      if (request === this.imageRequest) {
+        this.attachError = '选择图片失败';
+        console.warn(TAG + ' photo picker ' + (e instanceof Error ? e.message : this.attachError));
+      }
+    } finally {
+      if (request === this.imageRequest) {
+        this.loadingImages = false;
+      }
+    }
   }
 
-  private addImageAttachment(uri: string): Promise<void> {
-    return new Promise<void>((resolve) => {
-      try {
-        const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-        const stat = fs.statSync(uri);
-        const n = stat.size;
-        const buf = new ArrayBuffer(n);
-        fs.readSync(file.fd, buf);
-        fs.closeSync(file.fd);
-        const bytes = new Uint8Array(buf);
-        const ext = sniffImageExt(bytes);
-        const a = new AttachmentInput();
-        a.filename = 'photo_' + Date.now().toString() + '.' + ext.ext;
-        a.mime = ext.mime;
-        a.content = 'data:' + ext.mime + ';base64,' + new util.Base64Helper().encodeToStringSync(bytes);
-        a.isImage = true;
-        this.attachments = this.attachments.concat([a]);
-        this.attachError = '';
-        resolve();
-      } catch (e) {
-        this.attachError = e instanceof Error ? e.message : '读取图片失败';
-        console.warn(TAG + ' read image ' + this.attachError);
-        resolve();
+  private async readImageAttachment(uri: string): Promise<AttachmentInput> {
+    const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
+    let bytes: Uint8Array;
+    try {
+      const stat: fs.Stat = await fs.stat(file.fd);
+      const buf: ArrayBuffer = new ArrayBuffer(stat.size);
+      const n: number = await fs.read(file.fd, buf);
+      if (n !== stat.size) {
+        throw new Error('读取图片不完整');
       }
-    });
+      bytes = new Uint8Array(buf);
+    } finally {
+      await fs.close(file.fd);
+    }
+    const ext = sniffImageExt(bytes);
+    const a = new AttachmentInput();
+    a.filename = 'photo_' + Date.now().toString() + '.' + ext.ext;
+    a.mime = ext.mime;
+    a.content = 'data:' + ext.mime + ';base64,' + await new util.Base64Helper().encodeToString(bytes);
+    a.isImage = true;
+    return a;
   }
 
   private pickFiles(): void {
@@ -574,7 +599,7 @@ export struct ChatView {
 
   private send(): void {
     const txt = this.input.trim();
-    if (txt.length === 0 && this.attachments.length === 0) {
+    if (this.loadingImages || (txt.length === 0 && this.attachments.length === 0)) {
       return;
     }
     const att = this.attachments.length > 0 ? this.attachments : null;
@@ -1286,13 +1311,15 @@ export struct ChatView {
                 icon: $r('sys.media.ohos_ic_public_add'),
                 tint: Theme.textSecondary,
                 onTap: () => {
-                  this.showAttach = true;
+                  if (!this.loadingImages) {
+                    this.showAttach = true;
+                  }
                 }
               })
               Blank()
               SoftSendButton({
                 working: this.working,
-                isEnabled: this.input.trim().length > 0 || this.attachments.length > 0,
+                isEnabled: !this.loadingImages && (this.input.trim().length > 0 || this.attachments.length > 0),
                 onTap: () => {
                   if (this.working) {
                     this.abort();
