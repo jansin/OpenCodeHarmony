@@ -740,12 +740,13 @@ export class AppStore {
   }
 
   // 断连/启动失败时，把上次落盘的会话与消息回填，弱网离线可读
-  loadCacheFromDisk(): void {
+  async loadCacheFromDisk(): Promise<void> {
     if (this.cacheCtx === null || this.server.url.length === 0) {
       return;
     }
-    const c = CacheStore.load('app', this.cacheCtx, this.server.url);
-    if (c === null) {
+    const src: string = this.server.url;
+    const c = await CacheStore.load('app', this.cacheCtx, src);
+    if (c === null || this.connected || this.server.url !== src) {
       return;
     }
     this.sessions = c.sessions;
